@@ -1,0 +1,348 @@
+// SmartStock - Prisma Schema
+// PostgreSQL схема для интеллектуальной системы управления запасами
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ==================== ПОЛЬЗОВАТЕЛИ И РОЛИ ====================
+
+model User {
+  id        String   @id @default(uuid())
+  email     String   @unique
+  password  String
+  firstName String
+  lastName  String
+  role      Role     @default(USER)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  movements    Movement[]
+  forecasts    Forecast[]
+  orders       Order[]
+  integrations UserIntegration[]
+
+  @@map("users")
+}
+
+enum Role {
+  ADMIN
+  MANAGER
+  USER
+  WAREHOUSE_WORKER
+}
+
+// ==================== ТОВАРЫ ====================
+
+model Product {
+  id            String        @id @default(uuid())
+  name          String
+  barcode       String        @unique
+  serialNumber  String?
+  type          ProductType
+  category      String?
+  description   String?
+  quantity      Int           @default(0)
+  price         Decimal?      @db.Decimal(10, 2)
+  cost          Decimal?      @db.Decimal(10, 2)
+  weight        Decimal?      @db.Decimal(8, 2)
+  length        Decimal?      @db.Decimal(8, 2)
+  width         Decimal?      @db.Decimal(8, 2)
+  height        Decimal?      @db.Decimal(8, 2)
+  expiryDate    DateTime?
+  minStock      Int           @default(0)
+  maxStock      Int?
+  reorderPoint  Int?
+  safetyStock   Int?
+  avgDailySales Float         @default(0)
+  leadTime      Int?          // срок поставки в днях
+  supplierId    String?
+  zoneId        String?
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  typeData      ProductTypeData?
+  zone          WarehouseZone? @relation(fields: [zoneId], references: [id])
+  movements     Movement[]
+  sales         Sale[]
+  forecasts     Forecast[]
+  orders        OrderItem[]
+
+  @@map("products")
+}
+
+enum ProductType {
+  FOOD
+  DAILY_USE
+  ELECTRONICS
+  RAW_MATERIALS
+  MEDICAL
+}
+
+model ProductTypeData {
+  id          String  @id @default(uuid())
+  productId   String  @unique
+  temperature Float?  // требуемая температура хранения
+  humidity    Float?  // требуемая влажность
+  batch       String? // номер партии
+  manufacturer String?
+  country     String?
+  certificate String? // номер сертификата
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@map("product_type_data")
+}
+
+// ==================== СКЛАДСКИЕ ЗОНЫ ====================
+
+model WarehouseZone {
+  id          String    @id @default(uuid())
+  code        String    @unique
+  name        String
+  type        ZoneType
+  temperature Float?
+  humidity    Float?
+  capacity    Int       // ёмкость в единицах товара
+  currentLoad Int       @default(0)
+  floor       Int       @default(1)
+  section     String?
+  description String?
+  isActive    Boolean   @default(true)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  products     Product[]
+  movementsFrom Movement[] @relation("ZoneFrom")
+  movementsTo   Movement[] @relation("ZoneTo")
+
+  @@map("warehouse_zones")
+}
+
+enum ZoneType {
+  COLD
+  FRESH
+  ELECTRONICS
+  RAW_MATERIALS
+  PHARMA
+  GENERAL
+}
+
+// ==================== ДВИЖЕНИЯ ТОВАРОВ ====================
+
+model Movement {
+  id          String         @id @default(uuid())
+  type        MovementType
+  productId   String
+  quantity    Int
+  userId      String?
+  zoneFromId  String?
+  zoneToId    String?
+  notes       String?
+  barcode     String?
+  documentNo  String?        // номер документа
+  createdAt   DateTime       @default(now())
+
+  product Product @relation(fields: [productId], references: [id])
+  user    User?   @relation(fields: [userId], references: [id])
+  zoneFrom WarehouseZone? @relation("ZoneFrom", fields: [zoneFromId], references: [id])
+  zoneTo   WarehouseZone? @relation("ZoneTo", fields: [zoneToId], references: [id])
+
+  @@map("movements")
+}
+
+enum MovementType {
+  RECEIPT    // приёмка
+  SHIPMENT   // отгрузка
+  TRANSFER   // перемещение
+  WRITE_OFF  // списание
+  RETURN     // возврат
+}
+
+// ==================== ПРОДАЖИ ====================
+
+model Sale {
+  id        String   @id @default(uuid())
+  productId String
+  quantity  Int
+  price     Decimal  @db.Decimal(10, 2)
+  total     Decimal  @db.Decimal(10, 2)
+  channel   String   @default("offline") // offline, ozon, wb, etc.
+  date      DateTime @default(now())
+
+  product Product @relation(fields: [productId], references: [id])
+
+  @@map("sales")
+}
+
+// ==================== ПРОГНОЗЫ ====================
+
+model Forecast {
+  id         String    @id @default(uuid())
+  productId  String
+  period     DateTime  // месяц прогноза
+  predicted  Int       // прогнозируемый спрос
+  lower      Int?      // нижняя граница
+  upper      Int?      // верхняя граница
+  actual     Int?      // фактическое значение
+  model      String    @default("random_forest")
+  confidence Float     @default(0.95)
+  factors    Json?     // факторы влияния
+  createdAt  DateTime  @default(now())
+
+  product Product @relation(fields: [productId], references: [id])
+  user    User?   @relation(fields: [userId], references: [id])
+  userId  String?
+
+  @@map("forecasts")
+}
+
+// ==================== ЗАКАЗЫ И ЗАКУПКИ ====================
+
+model Order {
+  id          String      @id @default(uuid())
+  type        OrderType
+  status      OrderStatus @default(PENDING)
+  supplierId  String?
+  totalAmount Decimal?    @db.Decimal(10, 2)
+  notes       String?
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+  userId      String
+
+  user  User        @relation(fields: [userId], references: [id])
+  items OrderItem[]
+
+  @@map("orders")
+}
+
+enum OrderType {
+  PURCHASE   // закупка
+  SALE       // продажа
+  TRANSFER   // перемещение
+}
+
+enum OrderStatus {
+  PENDING
+  APPROVED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+model OrderItem {
+  id        String  @id @default(uuid())
+  orderId   String
+  productId String
+  quantity  Int
+  price     Decimal @db.Decimal(10, 2)
+  total     Decimal @db.Decimal(10, 2)
+
+  order   Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  product Product @relation(fields: [productId], references: [id])
+
+  @@map("order_items")
+}
+
+// ==================== ПОСТАВЩИКИ ====================
+
+model Supplier {
+  id          String   @id @default(uuid())
+  name        String
+  contact     String?
+  email       String?
+  phone       String?
+  address     String?
+  inn         String?
+  rating      Float?
+  leadTimeAvg Float?   // средний срок поставки
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@map("suppliers")
+}
+
+// ==================== ИНТЕГРАЦИИ ====================
+
+model Integration {
+  id          String           @id @default(uuid())
+  name        String
+  type        IntegrationType
+  status      IntegrationStatus @default(DISCONNECTED)
+  apiUrl      String
+  apiKey      String?
+  settings    Json?
+  lastSyncAt  DateTime?
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+
+  userIntegrations UserIntegration[]
+
+  @@map("integrations")
+}
+
+enum IntegrationType {
+  ERP
+  WMS
+  CRM
+  MARKETPLACE
+  SUPPLIER_API
+}
+
+enum IntegrationStatus {
+  CONNECTED
+  DISCONNECTED
+  ERROR
+}
+
+model UserIntegration {
+  id            String   @id @default(uuid())
+  userId        String
+  integrationId String
+  isActive      Boolean  @default(true)
+  config        Json?
+  createdAt     DateTime @default(now())
+
+  user        User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  integration Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, integrationId])
+  @@map("user_integrations")
+}
+
+// ==================== АНАЛИТИКА И ЛОГИ ====================
+
+model AnalyticsEvent {
+  id        String   @id @default(uuid())
+  type      String
+  data      Json?
+  createdAt DateTime @default(now())
+
+  @@map("analytics_events")
+}
+
+model LossRecord {
+  id          String   @id @default(uuid())
+  productId   String
+  quantity    Int
+  reason      LossReason
+  amount      Decimal  @db.Decimal(10, 2)
+  recordedAt  DateTime @default(now())
+  notes       String?
+
+  @@map("loss_records")
+}
+
+enum LossReason {
+  EXPIRED
+  DAMAGED_STORAGE
+  DAMAGED_TRANSPORT
+  DEFECT
+  OTHER
+}
